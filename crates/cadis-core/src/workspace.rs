@@ -96,11 +96,25 @@ impl WorkspaceGrantRecord {
     }
 
     pub(crate) fn is_expired(&self) -> bool {
-        self.expires_at
-            .as_ref()
-            .and_then(|expires_at| DateTime::parse_from_rfc3339(expires_at.as_str()).ok())
-            .map(|expires_at| expires_at.with_timezone(&Utc) <= Utc::now())
-            .unwrap_or(false)
+        expires_at_has_passed(
+            self.expires_at
+                .as_ref()
+                .map(|expires_at| expires_at.as_str()),
+        )
+    }
+}
+
+/// Decide whether a grant expiry timestamp has already passed.
+///
+/// A grant without an expiry never expires. An expiry that cannot be parsed is treated as
+/// already passed: an unreadable timestamp must not silently grant perpetual access.
+fn expires_at_has_passed(expires_at: Option<&str>) -> bool {
+    match expires_at {
+        None => false,
+        Some(raw) => match DateTime::parse_from_rfc3339(raw) {
+            Ok(expires_at) => expires_at.with_timezone(&Utc) <= Utc::now(),
+            Err(_) => true,
+        },
     }
 }
 
@@ -574,5 +588,30 @@ pub(crate) fn project_worktree_diagnostic_check(
         name: diagnostic.name,
         status: diagnostic.status,
         message: diagnostic.message,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grant_without_expiry_never_expires() {
+        assert!(!expires_at_has_passed(None));
+    }
+
+    #[test]
+    fn grant_with_future_expiry_is_live() {
+        assert!(!expires_at_has_passed(Some("2999-01-01T00:00:00Z")));
+    }
+
+    #[test]
+    fn grant_with_past_expiry_is_expired() {
+        assert!(expires_at_has_passed(Some("2000-01-01T00:00:00Z")));
+    }
+
+    #[test]
+    fn unparseable_expiry_fails_closed() {
+        assert!(expires_at_has_passed(Some("not-a-timestamp")));
     }
 }
