@@ -81,6 +81,8 @@ jobs:
             os: ubuntu-latest
           - platform: macos
             os: macos-latest
+          - platform: windows
+            os: windows-latest
     steps:
       - uses: actions/checkout@v4
       - name: Install system dependencies (Linux)
