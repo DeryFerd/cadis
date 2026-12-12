@@ -981,7 +981,9 @@ impl AvatarEngine {
         face_tracking: Option<FaceTrackingFrame>,
         phase: f32,
     ) -> FacePose {
-        if self.config.face_tracking.mode == FaceTrackingMode::LocalOnly {
+        if self.config.face_tracking.mode == FaceTrackingMode::LocalOnly
+            && self.config.privacy.permits_local_face_tracking()
+        {
             if let Some(frame) = face_tracking {
                 if self.config.face_tracking.accepts(frame) {
                     return FacePose {
@@ -1187,6 +1189,20 @@ fn priority_id(priority: BodyGesturePriority) -> u32 {
     }
 }
 
+impl AvatarPrivacy {
+    /// Whether the configured privacy policy permits using local face tracking frames at all.
+    ///
+    /// The engine consults this at the point of use, so a config that violates the policy cannot
+    /// drive the avatar even when it was built without a `validate_privacy()` call.
+    pub fn permits_local_face_tracking(&self) -> bool {
+        self.local_only_face_tracking
+            && !self.allow_remote_face_tracking
+            && !self.persist_raw_face_frames
+            && !self.persist_face_landmarks
+            && !self.allow_face_identity
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1329,6 +1345,37 @@ mod tests {
         assert_eq!(granted.face.gaze_x, 1.0);
         assert_eq!(granted.face.gaze_y, -1.0);
         assert_eq!(granted.face.mouth_open, 0.7);
+    }
+
+    #[test]
+    fn privacy_violation_disables_face_tracking_even_with_consent() {
+        let mut engine = AvatarEngine::new(AvatarEngineConfig {
+            face_tracking: FaceTrackingConfig {
+                mode: FaceTrackingMode::LocalOnly,
+                ..FaceTrackingConfig::default()
+            },
+            privacy: AvatarPrivacy {
+                allow_remote_face_tracking: true,
+                ..AvatarPrivacy::default()
+            },
+            ..AvatarEngineConfig::default()
+        });
+
+        let frame = engine.update(AvatarInput {
+            face_tracking: Some(FaceTrackingFrame {
+                consent: FaceTrackingConsent::GrantedLocalOnly,
+                gaze_x: 0.5,
+                confidence: 1.0,
+                ..FaceTrackingFrame::default()
+            }),
+            now_ms: 10,
+            ..AvatarInput::default()
+        });
+
+        assert!(
+            !frame.face.tracked,
+            "a config that violates the avatar privacy policy must not drive the face from frames"
+        );
     }
 
     #[test]
