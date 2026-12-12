@@ -335,6 +335,15 @@ pub(crate) fn canonical_workspace_root(root: &str) -> Result<PathBuf, std::io::E
     path.canonicalize()
 }
 
+/// Resolve a path for the denied-path comparisons.
+///
+/// Canonical when the path can be resolved, otherwise the spelling as given (the path may not
+/// exist yet). Every comparison in the workspace validators goes through this, so a symlink or a
+/// parent segment cannot hide a denied path behind a different spelling.
+fn path_for_denied_checks(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
 pub(crate) fn validate_workspace_root(root: &Path, cadis_home: &Path) -> Result<(), ErrorPayload> {
     if root.parent().is_none() {
         return Err(tool_error(
@@ -344,9 +353,12 @@ pub(crate) fn validate_workspace_root(root: &Path, cadis_home: &Path) -> Result<
         ));
     }
 
+    let resolved_root = path_for_denied_checks(root);
+    let root = resolved_root.as_path();
+
     if ["/etc", "/dev", "/proc", "/sys", "/run"]
         .iter()
-        .any(|path| root == Path::new(path))
+        .any(|path| path_for_denied_checks(Path::new(path)) == root)
     {
         return Err(tool_error(
             "workspace_root_denied",
@@ -407,9 +419,12 @@ pub(crate) fn validate_shell_cwd(cwd: &Path, cadis_home: &Path) -> Result<(), Er
         ));
     }
 
+    let resolved_cwd = path_for_denied_checks(cwd);
+    let cwd = resolved_cwd.as_path();
+
     for denied in ["/etc", "/dev", "/proc", "/sys", "/run"] {
-        let denied = Path::new(denied);
-        if cwd == denied || cwd.starts_with(denied) {
+        let denied = path_for_denied_checks(Path::new(denied));
+        if cwd == denied || cwd.starts_with(&denied) {
             return Err(tool_error(
                 "shell_cwd_denied",
                 format!("shell.run cwd {} is a protected system path", cwd.display()),
@@ -574,5 +589,65 @@ pub(crate) fn project_worktree_diagnostic_check(
         name: diagnostic.name,
         status: diagnostic.status,
         message: diagnostic.message,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workspace_root_spelled_around_cadis_home_is_denied() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let cadis_home = temp.path().join("cadis-home");
+        let nested = temp.path().join("nested");
+        std::fs::create_dir_all(&cadis_home).expect("create cadis home");
+        std::fs::create_dir_all(&nested).expect("create nested dir");
+
+        // The same directory as cadis_home, reached through a parent segment.
+        let root = nested.join("..").join("cadis-home");
+
+        let error = validate_workspace_root(&root, &cadis_home)
+            .expect_err("a root that resolves into CADIS_HOME must be denied");
+        assert_eq!(error.code, "workspace_root_denied");
+    }
+
+    #[test]
+    fn shell_cwd_spelled_around_cadis_home_is_denied() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let cadis_home = temp.path().join("cadis-home");
+        let nested = temp.path().join("nested");
+        std::fs::create_dir_all(&cadis_home).expect("create cadis home");
+        std::fs::create_dir_all(&nested).expect("create nested dir");
+
+        let cwd = nested.join("..").join("cadis-home");
+
+        let error = validate_shell_cwd(&cwd, &cadis_home)
+            .expect_err("a cwd that resolves into CADIS_HOME must be denied");
+        assert_eq!(error.code, "shell_cwd_denied");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn workspace_root_denied_through_a_symlink() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let link = temp.path().join("etc-link");
+        std::os::unix::fs::symlink("/etc", &link).expect("symlink");
+
+        let error = validate_workspace_root(&link, temp.path())
+            .expect_err("a symlink to /etc must not be accepted as a workspace root");
+        assert_eq!(error.code, "workspace_root_denied");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shell_cwd_denied_through_a_symlink() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let link = temp.path().join("etc-link");
+        std::os::unix::fs::symlink("/etc", &link).expect("symlink");
+
+        let error = validate_shell_cwd(&link, temp.path())
+            .expect_err("a symlink to /etc must not be accepted as a shell cwd");
+        assert_eq!(error.code, "shell_cwd_denied");
     }
 }
