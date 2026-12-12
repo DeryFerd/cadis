@@ -1108,3 +1108,45 @@ pub(crate) fn tool_error(
         retryable,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rejection_code(pathspec: &str) -> String {
+        validate_git_pathspec(pathspec)
+            .expect_err("pathspec should have been rejected")
+            .code
+    }
+
+    #[test]
+    fn validate_git_pathspec_rejects_empty_input() {
+        assert_eq!(rejection_code(""), "invalid_tool_input");
+        assert_eq!(rejection_code("   "), "invalid_tool_input");
+    }
+
+    #[test]
+    fn validate_git_pathspec_rejects_magic_prefix() {
+        assert_eq!(rejection_code(":!src"), "invalid_tool_input");
+        assert_eq!(rejection_code(":(exclude)src"), "invalid_tool_input");
+    }
+
+    #[test]
+    fn validate_git_pathspec_rejects_paths_outside_the_workspace() {
+        assert_eq!(rejection_code("/etc/passwd"), "outside_workspace");
+        assert_eq!(rejection_code("../secrets"), "outside_workspace");
+        assert_eq!(rejection_code("src/../../etc/passwd"), "outside_workspace");
+    }
+
+    #[test]
+    fn validate_git_pathspec_accepts_relative_paths() {
+        assert_eq!(
+            validate_git_pathspec("src/lib.rs").expect("relative path"),
+            "src/lib.rs"
+        );
+        assert_eq!(
+            validate_git_pathspec("  src/lib.rs  ").expect("trimmed relative path"),
+            "src/lib.rs"
+        );
+    }
+}
